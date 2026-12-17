@@ -86,7 +86,7 @@ app.whenReady().then(async()=>{
  }));
  register('cancel',()=>{job?.abort();});register('reveal',()=>{if(output)shell.showItemInFolder(output);});
  window.webContents.on('render-process-gone',stopPlayer);
- window.webContents.on('did-start-navigation',(_event,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace)stopPlayer();});
+ window.webContents.on('did-start-navigation',({isSameDocument,isMainFrame})=>{if(isMainFrame&&!isSameDocument)stopPlayer();});
  await window.loadFile(path.join(__dirname,'ui/index.html'));
 });
 app.on('window-all-closed',async()=>{await stopPlayer();app.quit();});

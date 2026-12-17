@@ -13,6 +13,7 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
   const {_electron}=require('playwright-core');
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qingcut-desktop-'));
   const file=path.join(dir,'分数帧率 HEVC 10bit.mp4');
+  const output=path.join(dir,'导出片段.mp4');
   const engine=new Engine();
   let app,page,pid;
   const players=()=>execFileSync('powershell.exe',['-NoProfile','-Command',
@@ -32,11 +33,12 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     page.setDefaultTimeout(18000);
     page.on('pageerror',error=>console.error(error.message));
     await page.waitForSelector('#openEmpty');
-    const info=await app.evaluate(({app,BrowserWindow,dialog},file)=>{
+    const info=await app.evaluate(({app,BrowserWindow,dialog},{file,output})=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      dialog.showSaveDialog=async()=>({canceled:false,filePath:output});
       const win=BrowserWindow.getAllWindows()[0];
       return {pid:process.pid,packaged:app.isPackaged,hwnd:win.getNativeWindowHandle().readBigUInt64LE().toString()};
-    },file);
+    },{file,output});
     pid=info.pid;
     assert.equal(info.packaged,!!executablePath);
     await page.evaluate(()=>{
@@ -53,6 +55,13 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
           b.x===Math.round(r.left*d) && b.y===Math.round(r.top*d) &&
           b.width===Math.round(r.right*d)-b.x && b.height===Math.round(r.bottom*d)-b.y;
       },{visible,hwnd:info.hwnd});
+    };
+    const checkVideo=async()=>{
+      const video=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-File',
+        path.join(__dirname,'inspect-window.ps1'),info.hwnd],{encoding:'utf8'}));
+      const {width,height}=await page.evaluate(()=>window.lastBounds);
+      assert.deepEqual(video,{width,height});
+      console.log('Visible mpv output',video);
     };
     const ready=async()=>{
       await page.waitForFunction(()=>!document.querySelector('#play').disabled&&window.lastState?.restarted&&window.lastState.paused);
@@ -72,10 +81,12 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25));
     await page.waitForFunction(()=>devicePixelRatio>=1.25);
     await checkBounds(true);
+    await checkVideo();
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
     await page.click('#fullscreen');
     await page.waitForSelector('body.fullscreen');
     await checkBounds(true);
+    await checkVideo();
     await page.click('#play');
     await page.waitForFunction(()=>!window.lastState.paused&&window.lastState.time>0.15);
     const step=50*1001/30000;
@@ -94,8 +105,15 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     await page.waitForSelector('#confirm[open]');
     await checkBounds(false);
     assert.match(await page.innerText('#planned'),/01\.668[\s\S]*05\.005[\s\S]*0\.000 秒/);
-    await page.click('#back');
+    await page.click('#save');
+    await page.waitForSelector('#reveal:visible');
     await checkBounds(true);
+    const packets=async source=>JSON.parse(await engine.run('ffprobe',[
+      '-v','error','-select_streams','V:0','-show_data_hash','sha256','-show_entries','packet=data_hash','-of','json',source
+    ])).packets.map(p=>p.data_hash);
+    const original=await packets(file);
+    assert.ok(original.length>=150&&original.every(hash=>hash.startsWith('SHA256:')));
+    assert.deepEqual(await packets(output),original.slice(50,150));
     await page.keyboard.press('Escape');
     await page.waitForSelector('body.fullscreen',{state:'detached'});
     await checkBounds(true);
@@ -106,6 +124,15 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     const stopped=await page.evaluate(()=>window.lastState.time);
     await page.waitForTimeout(550);
     assert.equal(await page.evaluate(()=>window.lastState.time),stopped);
+    await page.evaluate(()=>{
+      const seek=document.getElementById('seek');
+      for(const time of [1,6,3,0,4,2]){
+        seek.value=time;
+        seek.dispatchEvent(new Event('input'));
+      }
+    });
+    await page.waitForFunction(()=>window.lastState.paused&&Math.abs(window.lastState.time-2)<0.04&&
+      Math.abs(Number(document.querySelector('#seek').value)-window.lastState.time)<1e-7);
     const first=players();
     assert.equal(first.length,1);
     await page.evaluate(()=>{window.lastState=window.lastBounds=null;});

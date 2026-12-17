@@ -95,7 +95,7 @@ function fallback(message){
 }
 api.onPlayer(event=>{
   if(!session||session!==event.session)return;
-  if(event.type==='state'&&!running)applyState(event);
+  if(event.type==='state'&&!running&&!(event.restarted&&event.id===serial))applyState(event);
   if(event.type==='error')fallback(event.message);
 });
 
