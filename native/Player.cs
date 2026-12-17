@@ -45,6 +45,7 @@ sealed class Player : NativeWindow, IDisposable {
     readonly ConcurrentQueue<string> queue = new ConcurrentQueue<string>();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     int serial, expectedEvent, ticks;
+    double origin;
     bool restarted, loaded, report, wasPaused;
 
     static byte[] Utf(string s) { return Encoding.UTF8.GetBytes(s+"\0"); }
@@ -81,6 +82,9 @@ sealed class Player : NativeWindow, IDisposable {
             testParent = new Form();
             testParent.Show();
             parent = testParent.Handle;
+            // STARTF_USESHOWWINDOW from windowsHide can suppress the first Show.
+            if (!SetWindowPos(parent,IntPtr.Zero,0,0,640,360,SWP_NOACTIVATE|SWP_SHOWWINDOW))
+                throw new Exception("Test host could not be shown");
         }
         if (!IsWindow(parent)) throw new Exception("无效的预览窗口");
         CreateHandle(new CreateParams {
@@ -98,7 +102,9 @@ sealed class Player : NativeWindow, IDisposable {
         Option("hwdec-software-fallback","yes");
         Option("demuxer-max-bytes","96MiB");
         Option("demuxer-max-back-bytes","24MiB");
-        Option("rebase-start-time","yes");
+        // Use one explicit timeline for ffprobe and mpv, even when the
+        // demuxers disagree on whether the MOV edit list is rebased.
+        Option("rebase-start-time","no");
         Option("keep-open","yes");
         Option("idle","yes");
         Option("pause","yes");
@@ -169,11 +175,16 @@ sealed class Player : NativeWindow, IDisposable {
             } else {
                 Command("set","pause","yes");
                 if (op=="load") {
+                    origin=m.ContainsKey("origin") ? Convert.ToDouble(m["origin"]) : 0;
                     expectedEvent=FileLoaded;
                     Command("loadfile",(string)m["file"],"replace");
                 } else if (op=="seek") {
                     expectedEvent=Seek;
-                    Command("seek",Convert.ToDouble(m["time"]).ToString("R",CultureInfo.InvariantCulture),"absolute+exact");
+                    double target=Convert.ToDouble(m["time"])+origin;
+                    string timestamp=target.ToString("R",CultureInfo.InvariantCulture);
+                    // Negative values for the seek command are relative to EOF.
+                    if (target<0) Command("set","time-pos",timestamp);
+                    else Command("seek",timestamp,"absolute+exact");
                 } else throw new Exception("无效的播放器指令");
             }
         }
@@ -186,7 +197,7 @@ sealed class Player : NativeWindow, IDisposable {
         if (!report && paused && wasPaused) return;
         wasPaused=paused;
         if (restarted && Property("vo-configured")!="yes") throw new Exception("视频输出初始化失败");
-        Send(new {type="state",id=serial,time=t,paused,restarted,hwdec=Property("hwdec-current")});
+        Send(new {type="state",id=serial,time=t-origin,paused,restarted,hwdec=Property("hwdec-current")});
         restarted=report=false;
     }
 

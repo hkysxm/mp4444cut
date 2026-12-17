@@ -22,6 +22,9 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     await engine.run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=640x360:rate=30000/1001',
       '-t','9','-c:v','libx265','-pix_fmt','yuv420p10le','-x265-params','pools=2:log-level=error:open-gop=0:scenecut=0',
       '-g','50','-output_ts_offset','7',file]);
+    const meta=await engine.probe(file);
+    console.log('HEVC source',meta.origin,meta.duration,meta.video.start_time,meta.video.time_base);
+    assert.ok(Math.abs(meta.origin-7)<0.001);
     const args=executablePath?[]:[path.resolve(__dirname,'..')];
     args.push('--user-data-dir='+path.join(dir,'profile'));
     app=await _electron.launch({executablePath:executablePath||require('electron'),args});
@@ -62,6 +65,7 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     await page.click('#openEmpty');
     await ready();
     console.log('Initial player state',await page.evaluate(()=>[window.lastState,window.lastBounds]));
+    assert.ok(Math.abs(await page.evaluate(()=>window.lastState.time))<0.001);
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(940,720));
     await page.waitForFunction(()=>innerWidth<1000);
     await checkBounds(true);

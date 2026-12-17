@@ -36,7 +36,7 @@ app.whenReady().then(async()=>{
   player=instance;
   try{
    await instance.ready;
-   const state=await instance.command({op:'load',file:current.file});
+   const state=await instance.command({op:'load',file:current.file,origin:current.meta.origin});
    if(instance!==player)throw new Error('播放器已切换');
    return {session,state};
   }catch(e){

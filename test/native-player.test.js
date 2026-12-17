@@ -46,3 +46,38 @@ test('native startup failure rejects pending work and stop is idempotent',async(
  await assert.rejects(player.command({op:'pause',value:true}),/未运行/);
  assert.equal(player.requests.size,0);
 });
+
+test('Windows native playback and keyframe seek on high bitrate 59.94 fps HEVC 4:2:2 10-bit',
+ {skip:process.platform!=='win32',timeout:120000},async()=>{
+  const engine=new Engine(),dir=await fs.mkdtemp(path.join(os.tmpdir(),'qingcut-422-'));
+  const file=path.join(dir,'高码率.mp4');
+  let player;
+  try{
+   await engine.run('ffmpeg',['-v','error','-f','lavfi','-i',
+    'testsrc2=size=1280x720:rate=60000/1001,format=yuv422p10le,noise=all_seed=42:alls=20:allf=t',
+    '-frames:v','120','-c:v','libx265','-pix_fmt','yuv422p10le','-preset','ultrafast','-crf','11',
+    '-x265-params','pools=2:log-level=error:open-gop=0:scenecut=0','-g','30','-tag:v','hvc1',file]);
+   const meta=await engine.probe(file);
+   assert.equal(meta.pixelFormat,'yuv422p10le');
+   assert.ok(meta.bitrate>100e6);
+   const next=await engine.adjacentKey(file,0,1,meta);
+   assert.ok(Math.abs(next-0.5005)<1e-7);
+   const events=[];
+   player=new NativePlayer(exe,Buffer.alloc(8),e=>events.push(e));
+   await player.ready;
+   await player.command({op:'bounds',x:0,y:0,width:640,height:360,visible:true});
+   const first=await player.command({op:'load',file,origin:meta.origin});
+   assert.ok(first.paused&&first.restarted&&Math.abs(first.time)<0.001);
+   const seek=await player.command({op:'seek',time:next});
+   assert.ok(seek.paused&&seek.restarted&&Math.abs(seek.time-next)<0.001,JSON.stringify(seek));
+   const start=Date.now();
+   await player.command({op:'pause',value:false});
+   while(!events.some(e=>e.type==='state'&&!e.paused&&e.time>1.25)){
+    if(Date.now()-start>15000)assert.fail('HEVC playback did not advance');
+    await new Promise(r=>setTimeout(r,30));
+   }
+   const paused=await player.command({op:'pause',value:true});
+   console.log('HEVC 422 sample',meta.bitrate,'bps',paused.hwdec,'media seconds',paused.time-next,'wall ms',Date.now()-start);
+   assert.ok(paused.paused&&paused.time>1.25);
+  }finally{await player?.stop();engine.stop();await fs.rm(dir,{recursive:true,force:true});}
+ });
