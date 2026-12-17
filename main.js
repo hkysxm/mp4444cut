@@ -4,9 +4,15 @@ const fs=require('node:fs/promises');
 const {pathToFileURL}=require('node:url');
 const {Engine}=require('./engine');
 let window,engine,current,plan,job,tempDir,output,player;
+let generation=0;
+async function stopPlayer(){
+ const instance=player;
+ player=null;
+ await instance?.stop();
+}
 const {NativePlayer}=require('./native-player');
 const resource=app.isPackaged?path.join(process.resourcesPath,'ffmpeg'):path.join(__dirname,'vendor');
-function progress(stage,duration){return seconds=>window?.webContents.send('progress',{stage,percent:Math.max(0,Math.min(99,seconds/duration*100))});}
+function progress(stage,duration){return seconds=>!window.isDestroyed()&&window.webContents.send('progress',{stage,percent:Math.max(0,Math.min(99,seconds/duration*100))});}
 function register(name,fn){ipcMain.handle(name,async(event,...args)=>{
  if(event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame)throw new Error('无效来源');
  try{return {ok:true,value:await fn(...args)};}catch(e){return {ok:false,error:e.name==='AbortError'?'操作已取消':e.message};}
@@ -18,29 +24,42 @@ app.whenReady().then(async()=>{
  window=new BrowserWindow({width:1160,height:840,minWidth:760,minHeight:680,backgroundColor:'#101416',title:'轻剪 · 无损视频裁切',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
  window.removeMenu();window.webContents.setWindowOpenHandler(()=>({action:'deny'}));window.webContents.on('will-navigate',e=>e.preventDefault());
  register('player-start',async()=>{
-  if(process.platform!=='win32')return false;
+  if(process.platform!=='win32')return null;
   if(!current)throw new Error('请先打开视频');
-  if(!player){
-   const instance=new NativePlayer(path.join(resource,'mpv','QingCut.Player.exe'),window.getNativeWindowHandle(),event=>{
-    if(player===instance&&!window.isDestroyed())window.webContents.send('player-event',event);
-    if(player===instance&&event.type==='exit')player=null;
-   });player=instance;
-   try{await instance.ready;}catch(e){instance.stop();player=null;throw e;}
+  await stopPlayer();
+  const session=++generation;
+  const instance=new NativePlayer(path.join(resource,'mpv','QingCut.Player.exe'),window.getNativeWindowHandle(),event=>{
+   if(player!==instance)return;
+   if(!window.isDestroyed())window.webContents.send('player-event',{...event,session});
+   if(event.type==='error')player=null;
+  });
+  player=instance;
+  try{
+   await instance.ready;
+   const state=await instance.command({op:'load',file:current.file});
+   if(instance!==player)throw new Error('播放器已切换');
+   return {session,state};
+  }catch(e){
+   if(instance===player)player=null;
+   await instance.stop();
+   throw e;
   }
-  player.send({op:'load',file:current.file});return true;
  });
- register('player-command',message=>{
-  if(!player)return;
-  if(message.op==='pause'&&typeof message.value==='boolean')player.send(message);
-  else if(message.op==='seek'&&current&&Number.isFinite(message.time)&&message.time>=0&&message.time<=current.meta.duration)player.send(message);
-  else if(message.op==='bounds'&&['x','y','width','height'].every(k=>Number.isFinite(message[k])&&Math.abs(message[k])<50000))player.send({...message,visible:!!message.visible});
-  else if(message.op==='stop'){player.stop();player=null;}
-  else throw new Error('无效的播放器指令');
+ register('player-command',async message=>{
+  if(!player||message.session!==generation)throw new Error('播放器已切换');
+  const {op,time,value,x,y,width,height,visible}=message;
+  if(op==='stop')return stopPlayer();
+  if(op==='pause'&&typeof value==='boolean')return player.command({op,value});
+  if(op==='seek'&&Number.isFinite(time)&&time>=0&&time<=current.meta.duration)return player.command({op,time});
+  if(op==='bounds'&&[x,y,width,height].every(k=>Number.isInteger(k)&&Math.abs(k)<50000))
+   return player.command({op,x,y,width,height,visible:!!visible});
+  throw new Error('无效的播放器指令');
  });
  register('open',()=>withJob(async()=>{
   const result=await dialog.showOpenDialog(window,{title:'打开 MP4 视频',properties:['openFile'],filters:[{name:'MP4 视频',extensions:['mp4','m4v','mov']}]});
   if(result.canceled)return null;
   const file=result.filePaths[0],meta=await engine.probe(file);
+  await stopPlayer();
   current={file,meta};plan=null;output=null;
   return {...meta,name:path.basename(file),url:pathToFileURL(file).href};
  }));
@@ -66,7 +85,9 @@ app.whenReady().then(async()=>{
   await engine.cut(current.file,dest,plan,{signal,onProgress:progress('正在复制原始音视频',plan.end-plan.start)});output=dest;return path.basename(dest);
  }));
  register('cancel',()=>{job?.abort();});register('reveal',()=>{if(output)shell.showItemInFolder(output);});
- await window.loadFile('ui/index.html');
+ window.webContents.on('render-process-gone',stopPlayer);
+ window.webContents.on('did-start-navigation',(_event,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace)stopPlayer();});
+ await window.loadFile(path.join(__dirname,'ui/index.html'));
 });
-app.on('window-all-closed',()=>app.quit());
-app.on('will-quit',()=>{player?.stop();engine?.stop();if(tempDir)require('node:fs').rmSync(tempDir,{recursive:true,force:true,maxRetries:3});});
+app.on('window-all-closed',async()=>{await stopPlayer();app.quit();});
+app.on('will-quit',()=>{player?.child.kill();engine?.stop();if(tempDir)require('node:fs').rmSync(tempDir,{recursive:true,force:true,maxRetries:3});});

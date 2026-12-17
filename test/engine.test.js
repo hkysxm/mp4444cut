@@ -24,3 +24,48 @@ for(const [name,codec,pix,tag] of [['h264','libx264','yuv420p'],['hevc8-hev1','l
  if(codec==='libx265'){const preview=path.join(dir,'preview.mp4');await engine.proxy(file,preview);const m=await engine.probe(preview);assert.equal(m.codec,'h264');assert.equal(m.pixelFormat,'yuv420p');assert.ok(Math.abs(m.duration-meta.duration)<0.2);await engine.run('ffmpeg',['-v','error','-xerror','-i',preview,'-f','null','-']);}
 });
 test('cancellation cleans partial files and never changes source',async()=>{const file=await sample('cancel','libx264','yuv420p');const controller=new AbortController();controller.abort();const out=path.join(dir,'cancel-out.mp4');await assert.rejects(engine.cut(file,out,{start:0,end:5},{signal:controller.signal}));await assert.rejects(fs.stat(out));assert.ok(!(await fs.readdir(dir)).some(n=>n.startsWith('.qingcut')));});
+
+test('nonzero MOV origin and reordered B-frames: the end GOP is excluded and marks keep their precision',async()=>{
+ await setup();
+ const file=path.join(dir,'offset.mov'),out=path.join(dir,'aligned.mp4');
+ await engine.run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=30000/1001','-t','8',
+  '-c:v','libx264','-g','50','-bf','3','-sc_threshold','0','-output_ts_offset','7',file]);
+ const meta=await engine.probe(file);
+ assert.ok(Math.abs(meta.origin-7)<0.001);
+ let reads=0;
+ const indexed=new Engine();
+ const run=indexed.run.bind(indexed);
+ indexed.run=(...args)=>{reads++;return run(...args);};
+ const start=await indexed.adjacentKey(file,0,1,meta);
+ const middle=await indexed.adjacentKey(file,start,1,meta);
+ const end=await indexed.adjacentKey(file,middle,1,meta);
+ assert.equal(reads,1);
+ assert.ok(Math.abs(start-50*1001/30000)<1e-7);
+ assert.ok(Math.abs(end-150*1001/30000)<1e-7);
+ assert.equal(await indexed.adjacentKey(file,middle,-1,meta),start);
+ const plan=await indexed.plan(file,start,end,meta);
+ assert.equal(plan.start,start);
+ assert.equal(plan.end,end);
+ await engine.cut(file,out,plan);
+ assert.deepEqual(await hashes(out),(await hashes(file)).slice(50,150));
+});
+
+test('variable frame rate, sub-millisecond key boundaries and cache invalidation',async()=>{
+ await setup();
+ const file=path.join(dir,'variable.mp4');
+ await engine.run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=60:duration=12',
+  '-vf',"select='lt(t,3)+gte(t,3)*not(mod(n,2))'",'-fps_mode','vfr','-c:v','libx264','-g','60','-sc_threshold','0',file]);
+ const meta=await engine.probe(file);
+ assert.notEqual(meta.video.r_frame_rate,meta.video.avg_frame_rate);
+ let t=0;
+ for(const expected of [1,2,3,5,7,9,11,null]){
+   t=await engine.adjacentKey(file,t,1,meta);
+   assert.equal(t,expected);
+ }
+ assert.equal(await engine.adjacentKey(file,5.0003,-1,meta),5);
+ assert.equal(await engine.adjacentKey(file,meta.duration,-1,meta),11);
+ assert.equal(await engine.adjacentKey(file,0,-1,meta),null);
+ const controller=new AbortController();
+ controller.abort();
+ await assert.rejects(engine.adjacentKey(file,2,1,meta,controller.signal),{name:'AbortError'});
+});

@@ -18,37 +18,90 @@ class Engine {
     const video=info.streams.find(s=>s.codec_type==='video' && !s.disposition?.attached_pic);
     const duration=Number(info.format.duration);
     if(!video || !Number.isFinite(duration) || duration<=0)throw new Error('文件没有可读取的视频轨道或时长。');
-    return {duration,origin:Number(info.format.start_time)||0,codec:video.codec_name,width:video.width,height:video.height,pixelFormat:video.pix_fmt,bitrate:Number(info.format.bit_rate)||0,size:Number(info.format.size),streams:info.streams};
+    return {duration,video,origin:Number(info.format.start_time)||0,codec:video.codec_name,width:video.width,height:video.height,pixelFormat:video.pix_fmt,bitrate:Number(info.format.bit_rate)||0,size:Number(info.format.size),streams:info.streams};
   }
-  async keys(file,position,meta,signal) {
-    // Demux only: no full-video decoding, and bounded memory even for long recordings.
-    for(const span of [30,300,3600,meta.duration+1]){
-      const from=Math.max(0,position-span),to=Math.min(meta.duration,position+span);
+  async keys(file,position,meta,signal,direction=0) {
+    // Keep short, sorted windows for this open file only. Large scans still
+    // retain just the two nearest boundaries if the window fills up.
+    const cache=this.index?.meta===meta && this.index.file===file
+      ? this.index : (this.index={file,meta,windows:[]});
+    const epsilon=1e-7;
+    const [num,den]=meta.video.time_base.split('/').map(Number);
+    const tick=num/den;
+    const beforeLimit=position+(direction<0?-epsilon:epsilon);
+    const afterLimit=position+(direction>0?epsilon:-epsilon);
+    const find=async(from,to,records)=>{
       let before,after;
-      await this.run(this.ffprobe,['-v','error','-read_intervals',`${from+meta.origin}%${to+meta.origin}`,'-select_streams','v:0','-show_packets','-show_entries','packet=pts_time,flags','-of','csv=p=0',file],{signal,onLine:line=>{const parts=line.split(',');if(!parts[1]?.includes('K'))return;const t=Number(parts[0])-meta.origin;if(!Number.isFinite(t))return;if(t<=position+0.00001 && (before===undefined||t>before))before=t;if(t>=position-0.00001&&(after===undefined||t<after))after=t;}});
-      if((before!==undefined || from===0) && (after!==undefined || to>=meta.duration))return {before:Math.max(0,before??0),after:Math.min(meta.duration,after??meta.duration)};
+      const consider=frame=>{
+        if(frame.time<=beforeLimit && (!before||frame.time>before.time))before=frame;
+        if(frame.time>=afterLimit && (!after||frame.time<after.time))after=frame;
+      };
+      if(records)records.forEach(consider);
+      else {
+        const frames=[];
+        // ffprobe intervals use absolute media timestamps. Seek back far
+        // enough for packet reordering, and never assume a constant FPS.
+        const start=(from+meta.origin).toFixed(6);
+        const stop=to===meta.duration?'':(to+meta.origin+1).toFixed(6);
+        await this.run(this.ffprobe,['-v','error','-read_intervals',start+'%'+stop,
+          '-select_streams',String(meta.video.index),'-show_entries','packet=pts,dts,flags',
+          '-of','csv=p=0',file],{signal,onLine:line=>{
+          const [pts,dts,flags]=line.split(',');
+          if(!flags?.includes('K')||flags.includes('D'))return;
+          const time=Number(pts)*tick-meta.origin;
+          if(!Number.isFinite(time)||time< -epsilon||time>=meta.duration)return;
+          const frame={time:Math.max(0,time),dts:Number(dts)*tick-meta.origin};
+          consider(frame);
+          if(frames.length<=4096)frames.push(frame);
+        }});
+        if(frames.length<=4096){
+          cache.windows.unshift({from,to,frames});
+          cache.windows.length=Math.min(8,cache.windows.length);
+        }
+      }
+      const left=before && (before.time>=from-epsilon || from===0);
+      const right=after && (after.time<=to+epsilon || to===meta.duration);
+      if((direction>0||left||from===0) && (direction<0||right||to===meta.duration)){
+        return {before:before?.time??(direction?null:0),after:after?.time??(direction?null:meta.duration),endDts:after?.dts,tick};
+      }
+    };
+    signal?.throwIfAborted();
+    for(const {from,to,frames} of cache.windows){
+      if(position<from || position>to)continue;
+      const hit=await find(from,to,frames);
+      if(hit)return hit;
+    }
+    for(const span of [6,30,300,3600,meta.duration+1]){
+      const hit=await find(Math.max(0,position-span),Math.min(meta.duration,position+span));
+      if(hit)return hit;
     }
     throw new Error('无法找到裁切边界的关键帧。');
   }
   async adjacentKey(file,position,direction,meta,signal) {
     if(!Number.isFinite(position)||position<0||position>meta.duration||![1,-1].includes(direction))throw new Error('无效的关键帧位置');
-    const target=position+direction*0.001;
-    if(target<0||target>meta.duration)return null;
-    const keys=await this.keys(file,target,meta,signal);
-    const next=direction<0?keys.before:keys.after;
-    // The duration fallback is an end boundary, not a video frame.
-    return next>=meta.duration||Math.abs(next-position)<0.0001?null:next;
+    if((position===0&&direction<0)||(position===meta.duration&&direction>0))return null;
+    const keys=await this.keys(file,position,meta,signal,direction);
+    return direction<0?keys.before:keys.after;
   }
   async plan(file,start,end,meta,signal) {
     if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end>meta.duration+0.001||end<=start)throw new Error('请设置有效的起点和终点。');
     const a=start===0?{before:0}:await this.keys(file,start,meta,signal);
-    const b=end>=meta.duration-0.001?{after:meta.duration}:await this.keys(file,end,meta,signal);
-    return {start:a.before,end:b.after,requestedStart:start,requestedEnd:end};
+    const b=end>=meta.duration?{after:meta.duration}:await this.keys(file,end,meta,signal);
+    const result={start:a.before,end:b.after,requestedStart:start,requestedEnd:end};
+    // Output -t is checked against DTS. With B-frames it can include the
+    // next GOP. Drop from its first decoding timestamp on this video track
+    // only, leaving the requested audio duration and payloads unchanged.
+    if(Number.isFinite(b.endDts)&&b.endDts<b.after && b.endDts>a.before){
+      result.videoStop=b.endDts-a.before-b.tick/2;
+    }
+    return result;
   }
   async cut(file,destination,plan,{signal,onProgress}={}) {
     const temp=path.join(path.dirname(destination),`.qingcut-${require('node:crypto').randomUUID()}.mp4`);
     try {
-      await this.run(this.ffmpeg,['-hide_banner','-v','warning','-nostdin','-n','-ss',String(plan.start),'-i',file,'-t',String(plan.end-plan.start),'-map','0:v','-map','0:a?','-map_metadata','0','-map_chapters','-1','-c','copy','-avoid_negative_ts','make_zero','-movflags','+faststart','-progress','pipe:1',temp],{signal,onProgress});
+      await this.run(this.ffmpeg,['-hide_banner','-v','warning','-nostdin','-n','-ss',String(plan.start),'-i',file,'-t',String(plan.end-plan.start),'-map','0:v','-map','0:a?','-map_metadata','0','-map_chapters','-1','-c','copy',
+        ...(Number.isFinite(plan.videoStop)?['-bsf:V:0', "noise=drop='gte(dts*tb,"+plan.videoStop.toFixed(9)+")'"]:[]),
+        '-avoid_negative_ts','make_zero','-movflags','+faststart','-progress','pipe:1',temp],{signal,onProgress});
       // Exclusive copy: never overwrite an existing file or the original, even after a race.
       signal?.throwIfAborted();
       await fs.copyFile(temp,destination,require('node:fs').constants.COPYFILE_EXCL);
@@ -56,7 +109,7 @@ class Engine {
     } finally {await fs.rm(temp,{force:true});}
   }
   async proxy(file,destination,{signal,onProgress}={}) {
-    await this.run(this.ffmpeg,['-hide_banner','-v','warning','-nostdin','-y','-i',file,'-map','0:v:0','-map','0:a:0?','-vf','scale=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2','-c:v','libx264','-preset','ultrafast','-crf','25','-pix_fmt','yuv420p','-c:a','aac','-b:a','96k','-movflags','+faststart','-progress','pipe:1',destination],{signal,onProgress});
+    await this.run(this.ffmpeg,['-hide_banner','-v','warning','-nostdin','-y','-i',file,'-map','0:V:0','-map','0:a:0?','-vf','scale=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2','-c:v','libx264','-preset','ultrafast','-crf','25','-pix_fmt','yuv420p','-c:a','aac','-b:a','96k','-movflags','+faststart','-progress','pipe:1',destination],{signal,onProgress});
   }
   stop(){for(const c of this.children)c.kill();}
 }

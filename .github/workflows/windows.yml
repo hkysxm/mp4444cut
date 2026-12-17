@@ -14,9 +14,9 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - name: Download and verify FFmpeg
@@ -48,10 +48,14 @@ jobs:
           foreach ($file in @('QingCut.exe', 'resources/ffmpeg/ffmpeg.exe', 'resources/ffmpeg/ffprobe.exe', 'resources/app.asar', 'resources/ffmpeg/mpv/libmpv-2.dll', 'resources/ffmpeg/mpv/vulkan-1.dll', 'resources/ffmpeg/mpv/QingCut.Player.exe')) {
             if (!(Test-Path (Join-Path $dest $file))) { throw "Missing $file" }
           }
-          foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
+          foreach ($name in @('ffmpeg.exe', 'ffprobe.exe', 'mpv/QingCut.Player.exe', 'mpv/libmpv-2.dll', 'mpv/vulkan-1.dll')) {
             if ((Get-FileHash "$dest/resources/ffmpeg/$name").Hash -ne (Get-FileHash "vendor/$name").Hash) { throw "Packaged binary mismatch: $name" }
           }
+          $env:QINGCUT_EXE = Join-Path $dest 'QingCut.exe'
+          node --test test/electron.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "$hash  $($zip.Name)"
           "$hash  $($zip.Name)" | Set-Content -LiteralPath "$($zip.FullName).sha256" -Encoding ascii
       - uses: actions/upload-artifact@v7.0.2
         with:

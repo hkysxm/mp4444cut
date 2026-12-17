@@ -1,0 +1,133 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {execFileSync}=require('node:child_process');
+const path=require('node:path');
+const os=require('node:os');
+const fs=require('node:fs/promises');
+const {Engine}=require('../engine');
+
+const executablePath=process.env.QINGCUT_EXE;
+const mode=executablePath?'portable ZIP':'development Electron';
+test(mode+' embeds the player, synchronizes marks and recovers after exit',
+ {skip:process.platform!=='win32',timeout:150000},async()=>{
+  const {_electron}=require('playwright-core');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qingcut-desktop-'));
+  const file=path.join(dir,'分数帧率 HEVC 10bit.mp4');
+  const engine=new Engine();
+  let app,page,pid;
+  const players=()=>execFileSync('powershell.exe',['-NoProfile','-Command',
+    `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='QingCut.Player.exe'" | ForEach-Object { $_.ProcessId }`],
+    {encoding:'utf8'}).trim().split(/\s+/).filter(Boolean).map(Number);
+  try{
+    await engine.run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=640x360:rate=30000/1001',
+      '-t','9','-c:v','libx265','-pix_fmt','yuv420p10le','-x265-params','pools=2:log-level=error:open-gop=0:scenecut=0',
+      '-g','50','-output_ts_offset','7',file]);
+    const args=executablePath?[]:[path.resolve(__dirname,'..')];
+    args.push('--user-data-dir='+path.join(dir,'profile'));
+    app=await _electron.launch({executablePath:executablePath||require('electron'),args});
+    page=await app.firstWindow();
+    page.setDefaultTimeout(18000);
+    page.on('pageerror',error=>console.error(error.message));
+    await page.waitForSelector('#openEmpty');
+    const info=await app.evaluate(({app,BrowserWindow,dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      const win=BrowserWindow.getAllWindows()[0];
+      return {pid:process.pid,packaged:app.isPackaged,hwnd:win.getNativeWindowHandle().readBigUInt64LE().toString()};
+    },file);
+    pid=info.pid;
+    assert.equal(info.packaged,!!executablePath);
+    await page.evaluate(()=>{
+      window.cutApp.onPlayer(e=>{
+        if(e.type==='bounds')window.lastBounds=e;
+        if(e.type==='state')window.lastState=e;
+      });
+    });
+    const checkBounds=async visible=>{
+      await page.waitForFunction(({visible,hwnd})=>{
+        const r=document.querySelector('.screen').getBoundingClientRect();
+        const b=window.lastBounds,d=devicePixelRatio;
+        return b?.parent===hwnd && b.visible===visible &&
+          b.x===Math.round(r.left*d) && b.y===Math.round(r.top*d) &&
+          b.width===Math.round(r.right*d)-b.x && b.height===Math.round(r.bottom*d)-b.y;
+      },{visible,hwnd:info.hwnd});
+    };
+    const ready=async()=>{
+      await page.waitForFunction(()=>!document.querySelector('#play').disabled&&window.lastState?.restarted&&window.lastState.paused);
+      await checkBounds(true);
+    };
+    const at=async time=>page.waitForFunction(t=>{
+      const state=window.lastState;
+      return state?.paused&&state.restarted&&Math.abs(state.time-t)<0.001&&Math.abs(Number(document.querySelector('#seek').value)-t)<1e-7;
+    },time);
+    await page.click('#openEmpty');
+    await ready();
+    console.log('Initial player state',await page.evaluate(()=>[window.lastState,window.lastBounds]));
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(940,720));
+    await page.waitForFunction(()=>innerWidth<1000);
+    await checkBounds(true);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25));
+    await page.waitForFunction(()=>devicePixelRatio>=1.25);
+    await checkBounds(true);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
+    await page.click('#fullscreen');
+    await page.waitForSelector('body.fullscreen');
+    await checkBounds(true);
+    await page.click('#play');
+    await page.waitForFunction(()=>!window.lastState.paused&&window.lastState.time>0.15);
+    const step=50*1001/30000;
+    await page.click('#nextKey');
+    await at(step);
+    await page.keyboard.press('i');
+    await page.waitForFunction(()=>document.getElementById('start').value==='00:00:01.668');
+    await page.evaluate(()=>{
+      document.querySelector('#nextKey').click();
+      document.querySelector('#nextKey').click();
+      document.querySelector('#setEnd').click();
+    });
+    await at(3*step);
+    await page.waitForFunction(()=>document.getElementById('end').value==='00:00:05.005');
+    await page.click('#export');
+    await page.waitForSelector('#confirm[open]');
+    await checkBounds(false);
+    assert.match(await page.innerText('#planned'),/01\.668[\s\S]*05\.005[\s\S]*0\.000 秒/);
+    await page.click('#back');
+    await checkBounds(true);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('body.fullscreen',{state:'detached'});
+    await checkBounds(true);
+    await page.hover('#prevKey');
+    await page.mouse.down();
+    await page.waitForFunction(t=>window.lastState.paused&&window.lastState.time<t+0.001,step);
+    await page.mouse.up();
+    const stopped=await page.evaluate(()=>window.lastState.time);
+    await page.waitForTimeout(550);
+    assert.equal(await page.evaluate(()=>window.lastState.time),stopped);
+    const first=players();
+    assert.equal(first.length,1);
+    await page.evaluate(()=>{window.lastState=window.lastBounds=null;});
+    await page.click('#open');
+    await ready();
+    const second=players();
+    assert.equal(second.length,1);
+    assert.notEqual(first[0],second[0]);
+    process.kill(second[0]);
+    await page.waitForSelector('#retry:visible');
+    await page.evaluate(()=>{window.lastState=window.lastBounds=null;});
+    await page.click('#retry');
+    await ready();
+    await page.click('#nextKey');
+    await at(step);
+    await app.close();
+    app=null;
+    assert.deepEqual(players(),[]);
+  }catch(error){
+    if(page&&!page.isClosed())console.error(await page.evaluate(()=>({
+      status:document.getElementById('status')?.innerText,state:window.lastState,bounds:window.lastBounds,
+      clock:document.getElementById('clock')?.innerText,scale:devicePixelRatio,screen:document.querySelector('.screen')?.getBoundingClientRect().toJSON()
+    })).catch(()=>null));
+    throw error;
+  }finally{
+    await app?.close();
+    await fs.rm(dir,{recursive:true,force:true,maxRetries:5});
+  }
+});

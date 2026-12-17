@@ -3,11 +3,38 @@
 .screen{overflow:hidden}video{position:absolute;inset:0;min-width:0;min-height:0}
 
 .transport{flex-wrap:wrap}#prevKey,#nextKey{touch-action:none;user-select:none}
-body.fullscreen{height:100vh;overflow:hidden;background:#080b0c}
-.fullscreen>header,.fullscreen .heading,.fullscreen .filebar,.fullscreen .notice,.fullscreen footer{display:none}
-.fullscreen main{max-width:none;height:100vh;padding:12px;display:flex;flex-direction:column;gap:10px}
-.fullscreen .workspace{flex:1;min-height:0;display:flex;flex-direction:column}
-.fullscreen .screen{height:auto;flex:1;min-height:0}
-.fullscreen .transport{padding:8px 12px}.fullscreen .timeline{padding:0 12px 8px}
-.fullscreen .cutpanel{flex-shrink:0}.fullscreen .statusbar{flex-shrink:0;min-height:22px}
-.fullscreen #status{max-height:40px}.fullscreen progress{margin:0}
+#decoder{font-size:11px;color:#a2b8af}
+#clock,#duration,.timeInput input{font-variant-numeric:tabular-nums}
+#seek{margin:0;display:block}
+#filename{flex:1}
+.transport{gap:8px}
+.transport button{white-space:nowrap}
+@media(max-width:940px){
+ .transport{padding:9px 12px;gap:5px}
+ .transport .text{padding:6px 4px}
+ #decoder{order:1}
+ .filebar{gap:10px}
+}
+body.fullscreen{height:100vh;overflow:hidden;background:#090d0e}
+.fullscreen>header,.fullscreen .heading,.fullscreen .filebar,.fullscreen .notice,.fullscreen footer,
+.fullscreen #external,.fullscreen #proxy,.fullscreen .timeEnds,.fullscreen .arrow{display:none}
+.fullscreen main{max-width:none;height:100vh;padding:0 0 6px;display:flex;flex-direction:column}
+.fullscreen .workspace{flex:1;min-height:0;display:flex;flex-direction:column;border:0;border-radius:0;background:none}
+.fullscreen .screen{height:auto;flex:1;min-height:0;background:black}
+.fullscreen .timeline{order:1;padding:6px 20px 0}
+.fullscreen .transport{order:2;padding:4px 16px 8px;gap:12px}
+.fullscreen .cutpanel{flex-shrink:0;align-items:center;padding:0 18px;gap:20px}
+.fullscreen .boundary{display:flex;align-items:center;gap:10px}
+.fullscreen .boundary label{margin:0;white-space:nowrap}
+.fullscreen .timeInput{height:36px;flex:1;min-width:0;flex-wrap:nowrap}
+.fullscreen .timeInput input{font-size:14px}
+.fullscreen .export{height:36px;padding:0 18px}
+.fullscreen .statusbar{flex-shrink:0;min-height:20px;margin:4px 18px 0;color:#9db1aa;font-size:11px}
+.fullscreen .statusbar.error{color:#ffb9a3}
+.fullscreen #status{max-height:36px}
+.fullscreen progress{margin:0}
+@media(max-width:900px){
+ .fullscreen kbd{display:none}
+ .fullscreen .cutpanel,.fullscreen .transport{gap:8px}
+ .fullscreen .timeInput{padding:0 6px}
+}
