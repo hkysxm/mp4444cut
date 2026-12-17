@@ -56,12 +56,15 @@ test('Windows native playback and keyframe seek on high bitrate 59.94 fps HEVC 4
    await engine.run('ffmpeg',['-v','error','-f','lavfi','-i',
     'testsrc2=size=1280x720:rate=60000/1001,format=yuv422p10le,noise=all_seed=42:alls=20:allf=t',
     '-frames:v','120','-c:v','libx265','-pix_fmt','yuv422p10le','-preset','ultrafast','-crf','11',
-    '-x265-params','pools=2:log-level=error:open-gop=0:scenecut=0','-g','30','-tag:v','hvc1',file]);
+    '-x265-params','pools=2:log-level=error:open-gop=0:scenecut=0','-g','30','-keyint_min','30',
+    '-force_key_frames','expr:eq(mod(n,30),0)','-forced-idr','1','-r','60000/1001','-fps_mode','cfr',
+    '-video_track_timescale','60000','-tag:v','hvc1',file]);
    const meta=await engine.probe(file);
    assert.equal(meta.pixelFormat,'yuv422p10le');
    assert.ok(meta.bitrate>100e6);
    const next=await engine.adjacentKey(file,0,1,meta);
-   assert.ok(Math.abs(next-0.5005)<1e-7);
+   console.log('HEVC 422 timeline',meta.origin,meta.video.time_base,meta.video.avg_frame_rate,next);
+   assert.ok(Math.abs(next-0.5005)<1e-7,'Expected first adjacent key at 0.5005, found '+next);
    const events=[];
    player=new NativePlayer(exe,Buffer.alloc(8),e=>events.push(e));
    await player.ready;
