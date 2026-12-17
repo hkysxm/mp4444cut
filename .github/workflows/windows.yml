@@ -1,6 +1,11 @@
 name: QingCut Windows x64
 on:
   workflow_dispatch:
+    inputs:
+      transfer_parts:
+        description: Also provide temporary 31 MiB parts for size-limited clients
+        type: boolean
+        default: false
   push:
     branches: [main]
 permissions:
@@ -66,3 +71,6 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - name: Prepare optional transfer parts of the verified artifact
+        if: inputs.transfer_parts || contains(github.event.head_commit.message, '[transfer-parts]')
+        uses: ./.github/actions/transfer

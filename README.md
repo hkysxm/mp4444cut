@@ -43,6 +43,12 @@ Windows 默认通过随包 libmpv 在应用内直接播放原片，不需要先�
 ## 开发
 Node.js 22+，`npm ci`。Linux/macOS 开发需系统安装 FFmpeg 与 ffprobe；Windows 先在 PowerShell 运行 `./scripts/setup-ffmpeg.ps1` 和 `./scripts/setup-mpv.ps1`（需要 7-Zip 与系统 .NET Framework 4.x 编译器），下载并校验 `vendor/ffmpeg.exe` 和 `vendor/ffprobe.exe`。这两个大文件不放入 Git 历史，发布包仍内置解码器。运行 `npm start`，测试 `npm test`，打包 `npm run build:win`。
 
+## 下载 Windows 包
+
+在成功的 Windows Actions 运行页面下载 **QingCut-Windows-x64**，解压外层归档。对照随附的 `.sha256` 文件核验内层 ZIP，再完整解压运行。PowerShell 可用 `Get-FileHash .\QingCut-1.1.0-Windows-x64.zip -Algorithm SHA256`。
+
+单文件传输受限时，手动构建可勾选 `transfer_parts`，推送也可在提交消息中加 `[transfer-parts]`。额外的 `transfer-001` 等分卷只保留一天。分别解压后，按数字顺序二进制拼接 `.zip.001` 至最后一卷，得到原始 GitHub 外层归档。普通下载无需分卷。
+
 ## 第三方软件
 本项目 GPL-3.0-or-later，完整许可见 LICENSE。Electron 40.10.6 为 MIT，附带 Chromium 等第三方声明（发布目录 LICENSE.electron.txt / LICENSES.chromium.html）。
 内置 FFmpeg 来自 https://www.gyan.dev/ffmpeg/builds/ ，版本、源码链接、构建配置及 GPL 许可位于 resources/ffmpeg/README.txt 和 LICENSE；开发目录为 vendor。二进制未经修改，ffplay 未包含。源码及构建资料可从上述供应方取得。
