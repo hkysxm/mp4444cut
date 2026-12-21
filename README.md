@@ -13,6 +13,8 @@ Windows 默认通过随包 libmpv 在应用内直接播放原片，不需要先�
 
 工具栏按 mpv 的 `hwdec-current` 显示实际硬解方式或“软件解码”。状态未知时不显示解码方式。工具栏显示 mpv 报告的视频输出和解码器丢帧合计，鼠标悬停可查看分项。丢帧为播放器计数，不能单独用来判断播放速度。D3D11VA、DXVA2、NVDEC 等能否使用取决于 libmpv 构建、显卡和驱动。Intel、AMD 和 NVIDIA 显卡都可能经由 D3D11VA 解码。
 
+无法创建 D3D11 硬件渲染设备时，预览会优先使用 mpv 的轻量渲染配置，减少缩放和着色开销。此配置只影响预览显示，硬件解码状态仍由 mpv 实时报告，导出直接复制原片数据。
+
 “生成兼容预览”仍可作为备用，会切换回网页播放器；“本地播放器”是独立外部窗口的备用入口。macOS/Linux 仍使用原有网页预览。
 
 原生桥接源码位于 `native/Player.cs`，使用 Windows .NET Framework 4.x / WinForms。`scripts/setup-mpv.ps1` 下载固定版本 libmpv 并验证供应方 GitHub Release 的 SHA-256，编译桥接程序。播放器随 ZIP 放在 `resources/ffmpeg/mpv`，用户无需另装 mpv。mpv 为 GPL-2.0-or-later，构建及源码信息随包提供。

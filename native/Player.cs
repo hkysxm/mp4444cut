@@ -25,6 +25,9 @@ sealed class Player : NativeWindow, IDisposable {
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point pt);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driverType,
+        IntPtr software, int flags, IntPtr levels, int levelCount, int sdkVersion, IntPtr device,
+        out int featureLevel, IntPtr immediateContext);
 
     const string Dll = "libmpv-2.dll";
     const int EndFile = 7, FileLoaded = 8, Seek = 20, PlaybackRestart = 21;
@@ -46,6 +49,8 @@ sealed class Player : NativeWindow, IDisposable {
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     int serial, expectedEvent, ticks;
     int? outputDrops, decoderDrops;
+    string renderer, context;
+    bool fastRender;
     DateTime nextStats;
     double origin;
     bool restarted, loaded, report, wasPaused;
@@ -82,6 +87,14 @@ sealed class Player : NativeWindow, IDisposable {
         }
     }
 
+    static bool HasHardwareRenderer() {
+        // D3D_DRIVER_TYPE_HARDWARE, D3D11_SDK_VERSION. Null output pointers
+        // probe feature support without retaining a device or context.
+        int level;
+        return D3D11CreateDevice(IntPtr.Zero,1,IntPtr.Zero,0,IntPtr.Zero,0,7,
+            IntPtr.Zero,out level,IntPtr.Zero)>=0;
+    }
+
     void Start(IntPtr owner) {
         parent = owner;
         if (parent == IntPtr.Zero) {
@@ -104,6 +117,13 @@ sealed class Player : NativeWindow, IDisposable {
         Option("config","no");
         Option("load-scripts","no");
         Option("terminal","no");
+        // On a software-only adapter, avoid full-resolution intermediate
+        // shader passes. Keep hardware decode selection independent of the VO.
+        fastRender=!HasHardwareRenderer();
+        if (fastRender) {
+            Option("vo","gpu,gpu-next,");
+            Option("profile","fast");
+        }
         Option("hwdec","auto-safe");
         Option("hwdec-software-fallback","yes");
         Option("demuxer-max-bytes","96MiB");
@@ -210,13 +230,17 @@ sealed class Player : NativeWindow, IDisposable {
         if (Property("seeking")=="yes" || mpv_get_property(mpv,Utf("time-pos"),5,out t)<0) return;
         wasPaused=paused;
         if (restarted && Property("vo-configured")!="yes") throw new Exception("视频输出初始化失败");
+        if (restarted) {
+            renderer=Property("current-vo");
+            context=Property("current-gpu-context");
+        }
         if (report || paused || DateTime.UtcNow>=nextStats) {
             outputDrops=Counter("frame-drop-count");
             decoderDrops=Counter("decoder-frame-drop-count");
             nextStats=DateTime.UtcNow.AddMilliseconds(500);
         }
         Send(new {type="state",id=serial,time=t-origin,paused,restarted,hwdec=Property("hwdec-current"),
-            outputDrops,decoderDrops,eof=paused && Property("eof-reached")=="yes"});
+            renderer,context,fastRender,outputDrops,decoderDrops,eof=paused && Property("eof-reached")=="yes"});
         restarted=report=false;
     }
 

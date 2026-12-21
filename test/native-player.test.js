@@ -81,10 +81,11 @@ test(`Windows native playback and keyframe seek on high bitrate ${size} 59.94 fp
    const seek=await player.command({op:'seek',time:next});
    const seekMs=Math.round(performance.now()-seekStart);
    assert.ok(seek.paused&&seek.restarted&&Math.abs(seek.time-next)<0.001,JSON.stringify(seek));
+   console.log('HEVC 422 ready',JSON.stringify({size,bps:meta.bitrate,openMs,lookupMs,seekMs,seek}));
    const start=Date.now();
    await player.command({op:'pause',value:false});
    while(!events.some(e=>e.type==='state'&&!e.paused&&e.time>1.25)){
-    if(Date.now()-start>15000)assert.fail('HEVC playback did not advance');
+    if(Date.now()-start>15000)assert.fail('HEVC playback did not advance: '+JSON.stringify(events.slice(-5)));
     await new Promise(r=>setTimeout(r,30));
    }
    const paused=await player.command({op:'pause',value:true});
