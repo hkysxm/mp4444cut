@@ -4,11 +4,14 @@ const fs=require('node:fs/promises');
 const {pathToFileURL}=require('node:url');
 const {Engine}=require('./engine');
 let window,engine,current,plan,job,tempDir,output,player;
-let generation=0;
-async function stopPlayer(){
- const instance=player;
- player=null;
- await instance?.stop();
+let generation=0,closing=Promise.resolve();
+function stopPlayer(){
+ generation++;
+ if(player){
+  closing=player.stop();
+  player=null;
+ }
+ return closing;
 }
 const {NativePlayer}=require('./native-player');
 const resource=app.isPackaged?path.join(process.resourcesPath,'ffmpeg'):path.join(__dirname,'vendor');
@@ -23,17 +26,21 @@ app.whenReady().then(async()=>{
  tempDir=await fs.mkdtemp(path.join(app.getPath('temp'),'qingcut-'));
  window=new BrowserWindow({width:1160,height:840,minWidth:760,minHeight:680,backgroundColor:'#101416',title:'轻剪 · 无损视频裁切',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
  window.removeMenu();window.webContents.setWindowOpenHandler(()=>({action:'deny'}));window.webContents.on('will-navigate',e=>e.preventDefault());
- register('player-start',async()=>{
+ register('player-start',()=>withJob(async signal=>{
   if(process.platform!=='win32')return null;
   if(!current)throw new Error('请先打开视频');
-  await stopPlayer();
-  const session=++generation;
+  const pending=stopPlayer(),session=generation;
+  await pending;
+  signal.throwIfAborted();
+  if(generation!==session||window.isDestroyed())throw new Error('播放器已切换');
   const instance=new NativePlayer(path.join(resource,'mpv','QingCut.Player.exe'),window.getNativeWindowHandle(),event=>{
    if(player!==instance)return;
    if(!window.isDestroyed())window.webContents.send('player-event',{...event,session});
    if(event.type==='error')player=null;
   });
   player=instance;
+  const cancel=()=>instance.stop(signal.reason);
+  signal.addEventListener('abort',cancel,{once:true});
   try{
    await instance.ready;
    const state=await instance.command({op:'load',file:current.file,origin:current.meta.origin});
@@ -43,22 +50,23 @@ app.whenReady().then(async()=>{
    if(instance===player)player=null;
    await instance.stop();
    throw e;
-  }
- });
+  }finally{signal.removeEventListener('abort',cancel);}
+ }));
  register('player-command',async message=>{
   if(!player||message.session!==generation)throw new Error('播放器已切换');
   const {op,time,value,x,y,width,height,visible}=message;
   if(op==='stop')return stopPlayer();
+  if(op==='position')return player.command({op});
   if(op==='pause'&&typeof value==='boolean')return player.command({op,value});
   if(op==='seek'&&Number.isFinite(time)&&time>=0&&time<=current.meta.duration)return player.command({op,time});
   if(op==='bounds'&&[x,y,width,height].every(k=>Number.isInteger(k)&&Math.abs(k)<50000))
    return player.command({op,x,y,width,height,visible:!!visible});
   throw new Error('无效的播放器指令');
  });
- register('open',()=>withJob(async()=>{
-  const result=await dialog.showOpenDialog(window,{title:'打开 MP4 视频',properties:['openFile'],filters:[{name:'MP4 视频',extensions:['mp4','m4v','mov']}]});
+ register('open',()=>withJob(async signal=>{
+  const result=await dialog.showOpenDialog(window,{title:'打开视频',properties:['openFile'],filters:[{name:'视频文件',extensions:['mp4','m4v','mov']}]});
   if(result.canceled)return null;
-  const file=result.filePaths[0],meta=await engine.probe(file);
+  const file=result.filePaths[0],meta=await engine.probe(file,signal);
   await stopPlayer();
   current={file,meta};plan=null;output=null;
   return {...meta,name:path.basename(file),url:pathToFileURL(file).href};

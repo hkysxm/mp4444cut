@@ -38,3 +38,24 @@ body.fullscreen{height:100vh;overflow:hidden;background:#090d0e}
  .fullscreen .cutpanel,.fullscreen .transport{gap:8px}
  .fullscreen .timeInput{padding:0 6px}
 }
+
+/* Keep the marks aligned with the centre of the thumb at both extremes. */
+.scrubber{position:relative;display:flex;align-items:center}
+.rail{position:absolute;inset-inline:7px;height:4px;background:#364341;border-radius:3px;pointer-events:none}
+#range{position:absolute;height:100%;background:#89dabb}
+#range::before,#range::after{content:"";position:absolute;top:-4px;height:12px;width:2px;background:#b9f4d9}
+#range::before{left:0}
+#range::after{right:0}
+#seek{appearance:none;position:relative;background:transparent;height:22px}
+#seek::-webkit-slider-thumb{appearance:none;width:14px;height:14px;border:2px solid #14241f;border-radius:50%;background:#f3fffa;box-shadow:0 0 0 1px #a5dcca55}
+#seek:disabled{cursor:default;opacity:.35}
+#seek:hover:enabled::-webkit-slider-thumb{background:#b9f4d9}
+.fullscreen .timeline{padding-top:1px}
+#decoder{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:760px){
+ .fullscreen .transport{gap:6px;padding-inline:10px}
+ .fullscreen .cutpanel{padding-inline:10px}
+ .fullscreen .boundary{gap:6px}
+ .fullscreen .timeInput input{font-size:13px}
+ .fullscreen .export{min-width:105px;padding-inline:8px}
+}

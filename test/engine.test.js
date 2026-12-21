@@ -69,3 +69,46 @@ test('variable frame rate, sub-millisecond key boundaries and cache invalidation
  controller.abort();
  await assert.rejects(engine.adjacentKey(file,2,1,meta,controller.signal),{name:'AbortError'});
 });
+
+test('high bitrate lookup reads a short window, reuses it and widens for distant keys',async()=>{
+ const indexed=new Engine(),windows=[];
+ const meta={duration:40,origin:1.123444,bitrate:600e6,video:{index:0,time_base:'1/90000'}};
+ // Simulate the same IDR cadence at the two ends of a long GOP.
+ const origin=101110;
+ indexed.run=async (binary,args,{onLine})=>{
+   const [from,to]=args[args.indexOf('-read_intervals')+1].split('%').map(Number);
+   windows.push([from,to]);
+   for(const t of [0,0.5,1,10,11,39]){
+     const pts=origin+t*90000;
+     if(pts/90000>=from-1&&(!to||pts/90000<to))onLine([pts,pts-3000,'K__'].join(','));
+   }
+ };
+ const first=await indexed.adjacentKey('camera.mov',0,1,meta);
+ const second=await indexed.adjacentKey('camera.mov',first,1,meta);
+ assert.ok(Math.abs(first-0.5)<0.000001&&Math.abs(second-1)<0.000001);
+ assert.equal(windows.length,1);
+ assert.ok(windows[0][1]-windows[0][0]<3);
+ assert.equal(await indexed.adjacentKey('camera.mov',first,-1,meta),0);
+ assert.ok(Math.abs(await indexed.adjacentKey('camera.mov',second,1,meta)-10)<0.000001);
+ assert.ok(windows.length>1);
+ const count=windows.length;
+ assert.ok(Math.abs(await indexed.adjacentKey('camera.mov',39,-1,meta)-11)<0.000001);
+ assert.ok(windows.length>count);
+});
+
+test('abort during an active export waits for FFmpeg to exit and releases the temporary file',async()=>{
+ const file=await sample('cancel-live','libx264','yuv420p');
+ const controller=new AbortController(),out=path.join(dir,'cancel-live-out.mp4');
+ const task=engine.cut(file,out,{start:0,end:6},{signal:controller.signal});
+ const child=Array.from(engine.children)[0];
+ assert.ok(child);
+ await new Promise(resolve=>child.once('spawn',resolve));
+ let closed=false;
+ child.once('close',()=>{closed=true;});
+ controller.abort();
+ await assert.rejects(task,{name:'AbortError'});
+ assert.equal(closed,true);
+ assert.equal(engine.children.size,0);
+ await assert.rejects(fs.stat(out),{code:'ENOENT'});
+ assert.ok(!(await fs.readdir(dir)).some(n=>n.startsWith('.qingcut')));
+});

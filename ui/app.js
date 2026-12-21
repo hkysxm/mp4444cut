@@ -3,7 +3,7 @@ const surface=document.querySelector('.screen');
 let meta=null,busy=false,proxy=false,session=null,paused=true,position=0,serial=0;
 let held,holdTimer,layoutFrame,hideSurface=false;
 const marks={},actions=[];
-let running=false;
+let running=false,atEnd=false;
 function fmt(t){t=Math.max(0,t||0);const ms=Math.round(t*1000);return `${String(Math.floor(ms/3600000)).padStart(2,'0')}:${String(Math.floor(ms/60000)%60).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;}
 function parse(s){if(/^\d+(\.\d+)?$/.test(s.trim()))return Number(s);const m=s.trim().match(/^(\d+):([0-5]\d):([0-5]\d(?:\.\d{1,3})?)$/);if(!m)throw new Error('请输入 时:分:秒.毫秒（如 00:01:23.500），或秒数。');return +m[1]*3600 + +m[2]*60 + +m[3];}
 function status(text,error=false){$('status').textContent=text;$('status').parentElement.classList.toggle('error',error);}
@@ -55,6 +55,7 @@ function showPosition(t){
   if(actions.some(action=>action.drag))return;
   $('seek').value=position;
   $('clock').textContent=fmt(position);
+  $('seek').setAttribute('aria-valuetext',fmt(position));
 }
 function showPause(value){
   paused=value;
@@ -64,9 +65,14 @@ function showPause(value){
 function applyState(state){
   if(state.id<serial)return;
   serial=state.id;
+  atEnd=state.eof;
   showPause(state.paused);
   showPosition(state.time);
-  $('decoder').textContent=state.hwdec==='no'?'软件解码':state.hwdec?'硬件解码 · '+state.hwdec.toUpperCase():'';
+  const mode=state.hwdec==='no'?'软件解码':state.hwdec?'硬件解码 · '+state.hwdec.toUpperCase():'';
+  const drops=Number.isInteger(state.outputDrops)&&Number.isInteger(state.decoderDrops)
+    ? '丢帧 '+(state.outputDrops+state.decoderDrops) : '';
+  $('decoder').textContent=[mode,drops].filter(Boolean).join(' · ');
+  $('decoder').title=drops?`视频输出丢帧 ${state.outputDrops}，解码器丢帧 ${state.decoderDrops}`:'';
 }
 async function pausePlayback(){
   if(!session){v.pause();return;}
@@ -128,13 +134,29 @@ function setBoundary(id,time){
 }
 function boundary(id){return marks[id]??parse($(id).value);}
 function selected(){
+  const range=$('range');
+  range.hidden=true;
   try{
     const a=boundary('start'),b=boundary('end');
-    $('selection').textContent=b>a?'选取 '+fmt(b-a):'请调整裁切范围';
+    if(!meta||a<0||b<=a||b>meta.duration+0.001){
+      $('selection').textContent='请调整裁切范围';
+      return;
+    }
+    range.style.left=100*a/meta.duration+'%';
+    range.style.right=Math.max(0,100*(1-b/meta.duration))+'%';
+    range.hidden=false;
+    $('selection').textContent='选取 '+fmt(b-a);
   }catch{$('selection').textContent='时间格式无效';}
 }
 function mark(id){
-  enqueue(()=>{setBoundary(id,position);selected();});
+  enqueue(async()=>{
+    // Paused keyframe jumps already hold the original unrounded packet PTS.
+    // During playback sample mpv now instead of reusing the last UI refresh.
+    if(session&&!paused)applyState(await command({op:'position'}));
+    if(!session&&!v.paused)showPosition(v.currentTime);
+    setBoundary(id,position);
+    selected();
+  });
 }
 for(const id of ['start','end']){
   $(id).oninput=()=>{delete marks[id];selected();};
@@ -147,7 +169,8 @@ function describe(data){
   const [num,den]=video.avg_frame_rate.split('/').map(Number);
   const fps=den&&num?(num/den).toFixed(2)+' FPS':'';
   const bits=Number(video.bits_per_raw_sample)||Number(data.pixelFormat?.match(/p(10|12|16)/)?.[1])||8;
-  return [data.codec.toUpperCase()+' '+bits+'-bit',data.width+' × '+data.height,fps,
+  const chroma=data.pixelFormat?.match(/(?:yuvj?|yuva)(420|422|444)/)?.[1];
+  return [data.codec.toUpperCase()+' '+bits+'-bit',chroma?.split('').join(':'),data.width+' × '+data.height,fps,
     (data.bitrate/1e6).toFixed(1)+' Mbps',(data.size/1e9).toFixed(2)+' GB'].filter(Boolean).join(' · ');
 }
 async function startPlayer(at=0){
@@ -207,7 +230,10 @@ $('retry').onclick=()=>operation(async()=>{
 
 function play(){
   enqueue(async()=>{
-    if(session)applyState(await command({op:'pause',value:!paused}));
+    if(session){
+      if(atEnd&&paused)await seekPlayback(0);
+      applyState(await command({op:'pause',value:!paused}));
+    }
     else if(v.paused)await v.play();
     else v.pause();
   });

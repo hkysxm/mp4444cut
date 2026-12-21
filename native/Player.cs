@@ -45,6 +45,8 @@ sealed class Player : NativeWindow, IDisposable {
     readonly ConcurrentQueue<string> queue = new ConcurrentQueue<string>();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     int serial, expectedEvent, ticks;
+    int? outputDrops, decoderDrops;
+    DateTime nextStats;
     double origin;
     bool restarted, loaded, report, wasPaused;
 
@@ -57,6 +59,10 @@ sealed class Player : NativeWindow, IDisposable {
         IntPtr p = mpv_get_property_string(mpv, Utf(name));
         if (p == IntPtr.Zero) return null;
         try { return Marshal.PtrToStringAnsi(p); } finally { mpv_free(p); }
+    }
+    int? Counter(string name) {
+        int value;
+        return Int32.TryParse(Property(name),out value) && value>=0 ? (int?)value : null;
     }
     void Command(params string[] args) {
         IntPtr[] strings = new IntPtr[args.Length];
@@ -169,7 +175,14 @@ sealed class Player : NativeWindow, IDisposable {
             if (op=="bounds") { Bounds(m,id); continue; }
             if (expectedEvent!=0 || restarted) throw new Exception("上一次定位尚未完成");
             serial=id;
-            if (op=="pause") {
+            if (op=="position") {
+                // Sample the playback clock on demand without toggling pause.
+                report=true;
+            } else if (op=="capture" && testParent!=null) {
+                // Only the standalone Windows test host can sample the VO.
+                Command("screenshot-to-file",(string)m["file"],"window");
+                report=true;
+            } else if (op=="pause") {
                 Command("set","pause",(bool)m["value"]?"yes":"no");
                 report=true;
             } else {
@@ -192,12 +205,18 @@ sealed class Player : NativeWindow, IDisposable {
         ticks=0;
         double t;
         // MPV_FORMAT_DOUBLE avoids time-pos string rounding for fractional FPS.
-        if (Property("seeking")=="yes" || mpv_get_property(mpv,Utf("time-pos"),5,out t)<0) return;
         bool paused=Property("pause")=="yes";
         if (!report && paused && wasPaused) return;
+        if (Property("seeking")=="yes" || mpv_get_property(mpv,Utf("time-pos"),5,out t)<0) return;
         wasPaused=paused;
         if (restarted && Property("vo-configured")!="yes") throw new Exception("视频输出初始化失败");
-        Send(new {type="state",id=serial,time=t-origin,paused,restarted,hwdec=Property("hwdec-current")});
+        if (report || paused || DateTime.UtcNow>=nextStats) {
+            outputDrops=Counter("frame-drop-count");
+            decoderDrops=Counter("decoder-frame-drop-count");
+            nextStats=DateTime.UtcNow.AddMilliseconds(500);
+        }
+        Send(new {type="state",id=serial,time=t-origin,paused,restarted,hwdec=Property("hwdec-current"),
+            outputDrops,decoderDrops,eof=paused && Property("eof-reached")=="yes"});
         restarted=report=false;
     }
 

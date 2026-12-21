@@ -1,4 +1,4 @@
-# 轻剪 QingCut 1.1.0
+# 轻剪 QingCut 1.2.0
 
 Windows 10/11 x64 本地 MP4 无损裁切工具。解压整个发布包，双击 QingCut.exe；无需安装 Python、Node.js 或解码器。程序尚未代码签名。
 
@@ -11,17 +11,18 @@ Windows 10/11 x64 本地 MP4 无损裁切工具。解压整个发布包，双击
 ## 内嵌原生播放（Windows x64）
 Windows 默认通过随包 libmpv 在应用内直接播放原片，不需要先生成兼容预览。原生子窗口嵌入视频区域，播放时间、播放/暂停、时间轴和关键帧跳转同步；全屏、窗口尺寸变化也会调整视频区域。优先尝试安全的硬件解码，不支持的格式由 mpv 回退到软件解码。实际硬解能力依赖显卡、驱动和素材，不能保证所有 HEVC 4:2:2 / 10-bit 组合都能硬解。
 
-工具栏按 mpv 的 `hwdec-current` 显示实际硬解方式或“软件解码”。状态未知时不显示解码方式。D3D11VA、DXVA2、NVDEC 等能否使用取决于 libmpv 构建、显卡和驱动。Intel、AMD 和 NVIDIA 显卡都可能经由 D3D11VA 解码。
+工具栏按 mpv 的 `hwdec-current` 显示实际硬解方式或“软件解码”。状态未知时不显示解码方式。工具栏显示 mpv 报告的视频输出和解码器丢帧合计，鼠标悬停可查看分项。丢帧为播放器计数，不能单独用来判断播放速度。D3D11VA、DXVA2、NVDEC 等能否使用取决于 libmpv 构建、显卡和驱动。Intel、AMD 和 NVIDIA 显卡都可能经由 D3D11VA 解码。
 
 “生成兼容预览”仍可作为备用，会切换回网页播放器；“本地播放器”是独立外部窗口的备用入口。macOS/Linux 仍使用原有网页预览。
 
 原生桥接源码位于 `native/Player.cs`，使用 Windows .NET Framework 4.x / WinForms。`scripts/setup-mpv.ps1` 下载固定版本 libmpv 并验证供应方 GitHub Release 的 SHA-256，编译桥接程序。播放器随 ZIP 放在 `resources/ffmpeg/mpv`，用户无需另装 mpv。mpv 为 GPL-2.0-or-later，构建及源码信息随包提供。
 
-桥接进程直接创建不接收焦点的子窗口，用物理像素匹配网页预览区域。切换文件时释放原进程。定位时先暂停，按顺序等待 mpv 的 SEEK 和 PLAYBACK_RESTART 事件。时间轴以 FFprobe 的容器起始时间为零点，按视频包的显示时间定位。关键帧索引只缓存当前文件的有限区间。
+桥接进程直接创建不接收焦点的子窗口，用物理像素匹配网页预览区域。切换文件时释放原进程。定位时先暂停，按顺序等待 mpv 的 SEEK 和 PLAYBACK_RESTART 事件。时间轴以 FFprobe 的容器起始时间为零点，按视频包的显示时间定位。关键帧索引只缓存当前文件的有限区间。查询高码率素材的相邻关键帧时，先按素材平均码率缩短扫描区间，遇到长 GOP 则扩大范围。不会限制输入码率。
 
 ## 播放与定位
 - “本地播放器”调用系统默认播放器打开原片，省去兼容预览转码。Windows 可将 MPC-HC、MPC-BE 或其他支持 HEVC 的播放器设为默认；madVR 是播放器使用的渲染器。外部窗口的播放位置不会同步回轻剪，需在轻剪时间轴或时间输入框设置裁切范围。
 - “◀ 关键帧 / 关键帧 ▶”点按跳到相邻关键帧，长按连续跳转，松开或窗口失焦即停止。定位读取原片关键帧，不进行整片解码；无法内嵌播放时仍可调整时间，查看画面需生成兼容预览。
+- 时间轴浅绿色区域表示所选范围，保存前仍须确认关键帧对齐后的实际范围。播放中标记时会请求播放器当前时间，继续播放。播放到末尾后再按播放可从头开始。
 - 界面显示到毫秒。使用“设为当前”、I 或 O 时会保留未取整的关键帧时间，手动编辑则使用输入值。
 - “全屏”将视频预览放大，保留播放、定位、起终点、裁切和状态控件；点击“退出全屏”或按 Esc 返回。
 
@@ -37,7 +38,7 @@ Windows 默认通过随包 libmpv 在应用内直接播放原片，不需要先�
 
 ## 验证
 - `npm test` 对合成的 H.264、HEVC 8/10-bit 和 4:2:2 素材做双音轨、可解码性、关键帧、压缩包 SHA-256、取消清理、兼容预览等检查。另测非零起始时间、B 帧和可变帧率。
-- Windows Actions 使用包内同一套 FFmpeg 和 FFprobe。原生测试运行 libmpv 并记录高码率合成素材的播放进度与实际解码方式。Electron 集成测试仅替换打开和保存对话框，对照 Win32 子窗口位置和预览区域，覆盖缩放、全屏、定位、标记、窗口关闭及异常恢复。解压 ZIP 后对成品再次执行集成测试。
+- Windows Actions 使用包内同一套 FFmpeg 和 FFprobe。原生测试运行 libmpv，记录 720p、4K 高码率合成素材的播放进度、耗时、丢帧和实际解码方式。独立测试窗口还会在可变帧率色卡上检查跳转后的 mpv 输出图像。Electron 集成测试仅替换打开和保存对话框，对照 Win32 子窗口位置和预览区域，覆盖缩放、全屏、定位、标记、窗口关闭及异常恢复。解压 ZIP 后对成品再次执行集成测试。
 - Linux 使用系统 FFmpeg，跳过 Windows 专属测试。Windows runner 不能代替真实多屏 DPI、显卡硬解性能、HDR 色彩和相机原片测试。
 
 ## 开发
@@ -45,7 +46,7 @@ Node.js 22+，`npm ci`。Linux/macOS 开发需系统安装 FFmpeg 与 ffprobe；
 
 ## 下载 Windows 包
 
-在成功的 Windows Actions 运行页面下载 **QingCut-Windows-x64**，解压外层归档。对照随附的 `.sha256` 文件核验内层 ZIP，再完整解压运行。PowerShell 可用 `Get-FileHash .\QingCut-1.1.0-Windows-x64.zip -Algorithm SHA256`。
+在成功的 Windows Actions 运行页面下载 **QingCut-Windows-x64**，解压外层归档。对照随附的 `.sha256` 文件核验内层 ZIP，再完整解压运行。PowerShell 可用 `Get-FileHash .\QingCut-1.2.0-Windows-x64.zip -Algorithm SHA256`。
 
 单文件传输受限时，手动构建可勾选 `transfer_parts`，推送也可在提交消息中加 `[transfer-parts]`。额外的 `transfer-001` 等分卷只保留一天。分别解压后，按数字顺序二进制拼接 `.zip.001` 至最后一卷，得到原始 GitHub 外层归档。普通下载无需分卷。
 

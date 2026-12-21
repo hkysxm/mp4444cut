@@ -42,9 +42,13 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     pid=info.pid;
     assert.equal(info.packaged,!!executablePath);
     await page.evaluate(()=>{
+      window.samples=new Map();
       window.cutApp.onPlayer(e=>{
         if(e.type==='bounds')window.lastBounds=e;
-        if(e.type==='state')window.lastState=e;
+        if(e.type==='state'){
+          if(window.lastState?.id!==e.id)window.samples.set(e.id,e);
+          window.lastState=e;
+        }
       });
     });
     const checkBounds=async visible=>{
@@ -74,6 +78,8 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     await page.click('#openEmpty');
     await ready();
     console.log('Initial player state',await page.evaluate(()=>[window.lastState,window.lastBounds]));
+    assert.match(await page.innerText('#metadata'),/HEVC 10-bit · 4:2:0/);
+    assert.match(await page.innerText('#decoder'),/丢帧 \d+/);
     assert.ok(Math.abs(await page.evaluate(()=>window.lastState.time))<0.001);
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(940,720));
     await page.waitForFunction(()=>innerWidth<1000);
@@ -101,6 +107,12 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     });
     await at(3*step);
     await page.waitForFunction(()=>document.getElementById('end').value==='00:00:05.005');
+    const range=await page.evaluate(()=>{
+      const a=document.querySelector('.rail').getBoundingClientRect();
+      const b=document.querySelector('#range').getBoundingClientRect();
+      return {start:(b.left-a.left)/a.width,end:(b.right-a.left)/a.width};
+    });
+    assert.ok(Math.abs(range.start-step/meta.duration)<0.001&&Math.abs(range.end-3*step/meta.duration)<0.001);
     await page.click('#export');
     await page.waitForSelector('#confirm[open]');
     await checkBounds(false);
@@ -141,13 +153,29 @@ test(mode+' embeds the player, synchronizes marks and recovers after exit',
     const second=players();
     assert.equal(second.length,1);
     assert.notEqual(first[0],second[0]);
+    await page.click('#nextKey');
+    await at(step);
     process.kill(second[0]);
     await page.waitForSelector('#retry:visible');
     await page.evaluate(()=>{window.lastState=window.lastBounds=null;});
     await page.click('#retry');
     await ready();
-    await page.click('#nextKey');
     await at(step);
+    await page.click('#nextKey');
+    await at(2*step);
+    await page.click('.screen');
+    await page.keyboard.press('Space');
+    await page.waitForFunction(t=>!window.lastState.paused&&window.lastState.time>t+0.15,2*step);
+    const previousId=await page.evaluate(()=>window.lastState.id);
+    await page.keyboard.press('o');
+    await page.waitForFunction(id=>window.lastState.id>id&&document.getElementById('end').value!=='00:00:09.009',previousId);
+    const mark=await page.evaluate(()=>({
+      state:window.samples.get(window.lastState.id),end:document.getElementById('end').value
+    }));
+    assert.equal(mark.state.paused,false);
+    assert.equal(mark.end,new Date(Math.round(mark.state.time*1000)).toISOString().slice(11,23));
+    await page.keyboard.press('Space');
+    await page.waitForFunction(()=>window.lastState.paused);
     await app.close();
     app=null;
     assert.deepEqual(players(),[]);

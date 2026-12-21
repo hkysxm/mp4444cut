@@ -9,12 +9,21 @@ class Engine {
       let out='',err='',pending='';
       child.stdout.on('data',d=>{ if(onProgress||onLine){pending+=d; const lines=pending.split('\n');pending=lines.pop();for(const line of lines){if(onLine){onLine(line);continue;}const [k,v]=line.trim().split('=');if(k==='out_time_us')onProgress(Number(v)/1e6);}} else {out+=d; if(out.length>16*1024*1024)child.kill();} });
       child.stderr.on('data',d=>{err=(err+d).slice(-12000);});
-      child.once('error',e=>reject(e));
-      child.once('close',code=>{this.children.delete(child);if(onLine&&pending)onLine(pending);code===0?resolve(out):reject(new Error(signal?.aborted?'操作已取消':err || `无法运行 ${path.basename(binary)} (${code})`));});
+      // On Windows an AbortError can precede release of the output file.
+      // Let close finish before callers try to remove a partial export.
+      let failure;
+      child.once('error',e=>{failure=e;});
+      child.once('close',code=>{
+        this.children.delete(child);
+        if(failure)return reject(failure);
+        if(onLine&&pending)onLine(pending);
+        if(code===0)resolve(out);
+        else reject(new Error(signal?.aborted?'操作已取消':err || `无法运行 ${path.basename(binary)} (${code})`));
+      });
     });
   }
-  async probe(file) {
-    const info=JSON.parse(await this.run(this.ffprobe,['-v','error','-show_format','-show_streams','-of','json',file]));
+  async probe(file,signal) {
+    const info=JSON.parse(await this.run(this.ffprobe,['-v','error','-show_format','-show_streams','-of','json',file],{signal}));
     const video=info.streams.find(s=>s.codec_type==='video' && !s.disposition?.attached_pic);
     const duration=Number(info.format.duration);
     if(!video || !Number.isFinite(duration) || duration<=0)throw new Error('文件没有可读取的视频轨道或时长。');
@@ -48,7 +57,10 @@ class Engine {
           '-of','csv=p=0',file],{signal,onLine:line=>{
           const [pts,dts,flags]=line.split(',');
           if(!flags?.includes('K')||flags.includes('D'))return;
-          const time=Number(pts)*tick-meta.origin;
+          // ffprobe reports start_time to microseconds. A first key at a
+          // fractional tick can otherwise be skipped, or revisited as "next".
+          const delta=Number(pts)*tick-meta.origin;
+          const time=Math.abs(delta)<=0.0000005 ? 0 : delta;
           if(!Number.isFinite(time)||time< -epsilon||time>=meta.duration)return;
           const frame={time:Math.max(0,time),dts:Number(dts)*tick-meta.origin};
           consider(frame);
@@ -71,8 +83,15 @@ class Engine {
       const hit=await find(from,to,frames);
       if(hit)return hit;
     }
-    for(const span of [6,30,300,3600,meta.duration+1]){
-      const hit=await find(Math.max(0,position-span),Math.min(meta.duration,position+span));
+    // A symmetric 12 s scan can read nearly a gigabyte of camera footage.
+    // Limit the first directional lookup by bitrate, then widen for long GOPs.
+    // Keep the extra second in find() for reordered packets.
+    const initial=direction ? Math.min(6,Math.max(1,768e6/(meta.bitrate||1))) : 6;
+    for(const span of new Set([initial,6,30,300,3600,meta.duration+1])){
+      const short=span===initial&&initial<6;
+      const from=Math.max(0,position-(short&&direction>0?0.5:span));
+      const to=Math.min(meta.duration,position+(short&&direction<0?0.5:span));
+      const hit=await find(from,to);
       if(hit)return hit;
     }
     throw new Error('无法找到裁切边界的关键帧。');
